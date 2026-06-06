@@ -5,14 +5,24 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        panel: "#101413",
-        ink: "#e7eee9",
-        muted: "#8fa39a",
-        line: "#26332e",
-        allow: "#7edc9c",
-        deny: "#ff6b5f",
-        warn: "#ffd166",
-        scan: "#70a9ff"
+        background: "hsl(var(--background))",
+        foreground: "hsl(var(--foreground))",
+        card: {
+          DEFAULT: "hsl(var(--card))",
+          foreground: "hsl(var(--card-foreground))"
+        },
+        muted: {
+          DEFAULT: "hsl(var(--muted))",
+          foreground: "hsl(var(--muted-foreground))"
+        },
+        border: "hsl(var(--border))",
+        destructive: {
+          DEFAULT: "hsl(var(--destructive))",
+          foreground: "hsl(var(--destructive-foreground))"
+        },
+        allow: "hsl(var(--allow))",
+        warning: "hsl(var(--warning))",
+        scan: "hsl(var(--scan))"
       },
       fontFamily: {
         sans: ["var(--font-body)", "serif"],
@@ -20,6 +30,11 @@ const config: Config = {
       },
       boxShadow: {
         console: "0 22px 80px rgba(0, 0, 0, 0.35)"
+      },
+      borderRadius: {
+        lg: "var(--radius)",
+        md: "calc(var(--radius) - 2px)",
+        sm: "calc(var(--radius) - 4px)"
       }
     }
   },
@@ -27,4 +42,3 @@ const config: Config = {
 };
 
 export default config;
-
