@@ -1,0 +1,16 @@
+name: Boundary MCP Config Scan
+description: Fail CI when a Claude Desktop or Cursor MCP config contains unsafe server definitions.
+inputs:
+  config:
+    description: Path to the MCP JSON config to scan.
+    required: true
+  policy:
+    description: Path to the Boundary policy file.
+    required: false
+    default: boundary.yaml
+runs:
+  using: composite
+  steps:
+    - name: Scan MCP config
+      shell: bash
+      run: cargo run -p boundary -- scan --config "${{ inputs.config }}" --policy "${{ inputs.policy }}"
