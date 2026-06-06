@@ -79,7 +79,7 @@ servers:
 }
 
 #[test]
-fn skips_url_only_streamable_http_config() {
+fn accepts_local_url_only_streamable_http_config() {
     let dir = tempdir().unwrap();
     let config = dir.path().join("servers.json");
     fs::write(
@@ -90,6 +90,22 @@ fn skips_url_only_streamable_http_config() {
 
     let findings = scan_config(&config, None).unwrap();
     assert!(findings.is_empty());
+}
+
+#[test]
+fn rejects_remote_url_only_streamable_http_config() {
+    let dir = tempdir().unwrap();
+    let config = dir.path().join("servers.json");
+    fs::write(
+        &config,
+        r#"{"mcpServers":{"remote":{"url":"https://example.invalid/mcp"}}}"#,
+    )
+    .unwrap();
+
+    let findings = scan_config(&config, None).unwrap();
+    assert!(findings
+        .iter()
+        .any(|finding| finding.message.contains("local Boundary HTTP proxy")));
 }
 
 #[test]

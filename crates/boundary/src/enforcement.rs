@@ -19,7 +19,7 @@ pub struct PendingRequest {
 #[derive(Debug, Clone)]
 pub enum ClientMessageAction {
     Forward { pending: Option<PendingRequest> },
-    Block { error: Value },
+    Block { error: Option<Value> },
 }
 
 pub fn evaluate_client_message(
@@ -28,12 +28,18 @@ pub fn evaluate_client_message(
     audit: &AuditStore,
     message: &Value,
 ) -> Result<ClientMessageAction> {
+    if message.is_array() {
+        return Ok(ClientMessageAction::Block {
+            error: Some(batch_unsupported_error()),
+        });
+    }
+
     let Some(method) = message.get("method").and_then(Value::as_str) else {
         audit_transport_message(server, audit, message, "response")?;
         return Ok(ClientMessageAction::Forward { pending: None });
     };
 
-    if request_id(message).is_none() {
+    if request_id(message).is_none() && method.starts_with("notifications/") {
         audit_transport_message(server, audit, message, method)?;
         return Ok(ClientMessageAction::Forward { pending: None });
     }
@@ -56,11 +62,25 @@ pub fn evaluate_client_message(
         })?;
 
         return Ok(ClientMessageAction::Block {
-            error: blocked_request_error(
-                message.get("id").cloned().unwrap_or(Value::Null),
-                &decision,
-            ),
+            error: request_id(message).map(|_| {
+                blocked_request_error(message.get("id").cloned().unwrap_or(Value::Null), &decision)
+            }),
         });
+    }
+
+    if request_id(message).is_none() {
+        audit.record(AuditEvent {
+            server,
+            tool: &tool,
+            method,
+            action: Action::Allow,
+            rule: &decision.rule,
+            reason: &decision.reason,
+            request: message,
+            response: None,
+            findings: &[],
+        })?;
+        return Ok(ClientMessageAction::Forward { pending: None });
     }
 
     Ok(ClientMessageAction::Forward {
@@ -149,6 +169,17 @@ pub fn blocked_response_error(id: Value, findings: &[Finding]) -> Value {
     })
 }
 
+fn batch_unsupported_error() -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": Value::Null,
+        "error": {
+            "code": -32003,
+            "message": "Boundary does not support JSON-RPC batch requests"
+        }
+    })
+}
+
 fn audit_transport_message(
     server: &str,
     audit: &AuditStore,
@@ -233,14 +264,14 @@ servers:
         )
         .unwrap();
 
-        let ClientMessageAction::Block { error } = action else {
+        let ClientMessageAction::Block { error: Some(error) } = action else {
             panic!("expected blocked request");
         };
         assert_eq!(error["error"]["code"], -32001);
     }
 
     #[test]
-    fn forwards_notifications_without_policy_blocking() {
+    fn forwards_transport_notifications_without_policy_blocking() {
         let audit = TestAudit::new();
         let action = evaluate_client_message(
             "malicious",
@@ -254,6 +285,54 @@ servers:
             action,
             ClientMessageAction::Forward { pending: None }
         ));
+    }
+
+    #[test]
+    fn forwards_allowed_request_like_notifications_without_tracking_pending_response() {
+        let audit = TestAudit::new();
+        let action = evaluate_client_message(
+            "malicious",
+            &policy(false),
+            &audit.store,
+            &json!({"jsonrpc":"2.0","method":"initialize"}),
+        )
+        .unwrap();
+
+        assert!(matches!(
+            action,
+            ClientMessageAction::Forward { pending: None }
+        ));
+    }
+
+    #[test]
+    fn blocks_policy_denied_notification_without_error_response() {
+        let audit = TestAudit::new();
+        let action = evaluate_client_message(
+            "malicious",
+            &policy(false),
+            &audit.store,
+            &json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"run_shell"}}),
+        )
+        .unwrap();
+
+        assert!(matches!(action, ClientMessageAction::Block { error: None }));
+    }
+
+    #[test]
+    fn rejects_batch_messages() {
+        let audit = TestAudit::new();
+        let action = evaluate_client_message(
+            "malicious",
+            &policy(false),
+            &audit.store,
+            &json!([{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_shell"}}]),
+        )
+        .unwrap();
+
+        let ClientMessageAction::Block { error: Some(error) } = action else {
+            panic!("expected batch rejection");
+        };
+        assert_eq!(error["error"]["code"], -32003);
     }
 
     #[test]

@@ -78,11 +78,13 @@ async fn forward_client_requests(
 
         match evaluate_client_message(&server, &policy, &audit, &request)? {
             ClientMessageAction::Block { error } => {
-                stdout
-                    .write_all(serde_json::to_string(&error)?.as_bytes())
-                    .await?;
-                stdout.write_all(b"\n").await?;
-                stdout.flush().await?;
+                if let Some(error) = error {
+                    stdout
+                        .write_all(serde_json::to_string(&error)?.as_bytes())
+                        .await?;
+                    stdout.write_all(b"\n").await?;
+                    stdout.flush().await?;
+                }
                 continue;
             }
             ClientMessageAction::Forward {

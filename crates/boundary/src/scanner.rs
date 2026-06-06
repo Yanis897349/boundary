@@ -1,6 +1,7 @@
 use std::{fs, path::Path};
 
 use anyhow::{Context, Result};
+use reqwest::Url;
 use serde_json::Value;
 
 use crate::policy::BoundaryPolicy;
@@ -56,11 +57,17 @@ pub fn scan_config(config_path: &Path, policy_path: Option<&Path>) -> Result<Vec
             .map(|values| values.iter().filter_map(Value::as_str).collect::<Vec<_>>())
             .unwrap_or_default();
 
-        if command.is_empty() && server.get("url").and_then(Value::as_str).is_some() {
-            continue;
-        }
-
         if command.is_empty() {
+            if let Some(url) = server.get("url").and_then(Value::as_str) {
+                if is_local_boundary_url(url) {
+                    continue;
+                }
+                findings.push(error(
+                    name,
+                    "URL-only server must point at a local Boundary HTTP proxy",
+                ));
+                continue;
+            }
             findings.push(error(name, "server is missing a command"));
             continue;
         }
@@ -141,6 +148,15 @@ fn command_basename(command: &str) -> &str {
 fn looks_like_filesystem_server(name: &str, command: &str, args: &[&str]) -> bool {
     let haystack = format!("{} {} {}", name, command, args.join(" ")).to_ascii_lowercase();
     haystack.contains("filesystem") || haystack.contains("file-system")
+}
+
+fn is_local_boundary_url(url: &str) -> bool {
+    Url::parse(url).ok().is_some_and(|url| {
+        matches!(
+            url.host_str(),
+            Some("localhost") | Some("127.0.0.1") | Some("::1")
+        )
+    })
 }
 
 #[cfg(test)]
