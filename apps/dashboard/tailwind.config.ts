@@ -19,10 +19,7 @@ const config: Config = {
         destructive: {
           DEFAULT: "hsl(var(--destructive))",
           foreground: "hsl(var(--destructive-foreground))"
-        },
-        allow: "hsl(var(--allow))",
-        warning: "hsl(var(--warning))",
-        scan: "hsl(var(--scan))"
+        }
       },
       fontFamily: {
         sans: ["var(--font-body)", "serif"],
