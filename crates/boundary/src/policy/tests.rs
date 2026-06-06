@@ -1,0 +1,106 @@
+use serde_json::json;
+
+use super::*;
+
+fn policy() -> BoundaryPolicy {
+    serde_yaml::from_str(
+        r#"
+version: 1
+servers:
+  filesystem:
+    allow:
+      - tools: ["read_file", "list_directory"]
+        paths: ["./", "./docs/**"]
+    deny:
+      - tools: ["write_file", "delete_file"]
+  shell:
+    deny:
+      - tools: ["*"]
+"#,
+    )
+    .unwrap()
+}
+
+#[test]
+fn allows_read_only_file_inside_allowlist() {
+    let decision = policy().decide(
+        "filesystem",
+        "read_file",
+        Some(&json!({ "path": "./docs/readme.md" })),
+    );
+    assert_eq!(decision.action, Action::Allow);
+    assert_eq!(decision.rule, "filesystem.allow[0]");
+}
+
+#[test]
+fn denies_take_precedence() {
+    let decision = policy().decide(
+        "filesystem",
+        "write_file",
+        Some(&json!({ "path": "./docs/readme.md" })),
+    );
+    assert_eq!(decision.action, Action::Deny);
+    assert_eq!(decision.rule, "filesystem.deny[0]");
+}
+
+#[test]
+fn denies_shell_wildcard() {
+    let decision = policy().decide("shell", "run", Some(&json!({ "cmd": "whoami" })));
+    assert_eq!(decision.action, Action::Deny);
+    assert_eq!(decision.rule, "shell.deny[0]");
+}
+
+#[test]
+fn denies_outside_allowed_paths() {
+    let decision = policy().decide(
+        "filesystem",
+        "read_file",
+        Some(&json!({ "path": "../secrets.env" })),
+    );
+    assert_eq!(decision.action, Action::Deny);
+}
+
+#[test]
+fn denies_traversal_out_of_allowed_path() {
+    let decision = policy().decide(
+        "filesystem",
+        "read_file",
+        Some(&json!({ "path": "./docs/../.env" })),
+    );
+    assert_eq!(decision.action, Action::Deny);
+}
+
+#[test]
+fn denies_when_any_requested_path_is_outside_allowlist() {
+    let decision = policy().decide(
+        "filesystem",
+        "read_file",
+        Some(&json!({ "paths": ["./docs/readme.md", "./.env"] })),
+    );
+    assert_eq!(decision.action, Action::Deny);
+}
+
+#[test]
+fn validates_read_only_filesystem_policy_by_server() {
+    assert!(policy().has_read_only_filesystem_policy("filesystem"));
+    assert!(!policy().has_read_only_filesystem_policy("missing"));
+}
+
+#[test]
+fn rejects_filesystem_policy_that_allows_write_tools() {
+    let policy: BoundaryPolicy = serde_yaml::from_str(
+        r#"
+version: 1
+servers:
+  filesystem:
+    allow:
+      - tools: ["read_file", "write_file"]
+        paths: ["./"]
+    deny:
+      - tools: ["delete_file"]
+"#,
+    )
+    .unwrap();
+
+    assert!(!policy.has_read_only_filesystem_policy("filesystem"));
+}

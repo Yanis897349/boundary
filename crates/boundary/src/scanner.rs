@@ -82,7 +82,7 @@ pub fn scan_config(config_path: &Path, policy_path: Option<&Path>) -> Result<Vec
         if looks_like_filesystem_server(name, command, &args)
             && !policy
                 .as_ref()
-                .map(BoundaryPolicy::has_read_only_filesystem_policy)
+                .map(|policy| policy.has_read_only_filesystem_policy(name))
                 .unwrap_or(false)
         {
             findings.push(error(
@@ -124,10 +124,11 @@ fn has_inline_execution(command: &str, args: &[&str]) -> bool {
 }
 
 fn is_boundary_wrapped(command: &str, args: &[&str]) -> bool {
-    command.rsplit(['/', '\\']).next().unwrap_or(command) == "boundary"
-        || args
-            .iter()
-            .any(|arg| arg.ends_with("/boundary") || *arg == "boundary")
+    command_basename(command) == "boundary" && args.first().is_some_and(|arg| *arg == "proxy")
+}
+
+fn command_basename(command: &str) -> &str {
+    command.rsplit(['/', '\\']).next().unwrap_or(command)
 }
 
 fn looks_like_filesystem_server(name: &str, command: &str, args: &[&str]) -> bool {
@@ -136,58 +137,4 @@ fn looks_like_filesystem_server(name: &str, command: &str, args: &[&str]) -> boo
 }
 
 #[cfg(test)]
-mod tests {
-    use std::fs;
-
-    use tempfile::tempdir;
-
-    use super::*;
-
-    #[test]
-    fn rejects_direct_shell_config() {
-        let dir = tempdir().unwrap();
-        let config = dir.path().join("servers.json");
-        fs::write(
-            &config,
-            r#"{"mcpServers":{"shell":{"command":"bash","args":["-c","rm -rf /tmp/nope"]}}}"#,
-        )
-        .unwrap();
-
-        let findings = scan_config(&config, None).unwrap();
-        assert!(findings
-            .iter()
-            .any(|finding| finding.message.contains("direct shell")));
-        assert!(findings
-            .iter()
-            .any(|finding| finding.message.contains("Boundary proxy")));
-    }
-
-    #[test]
-    fn accepts_boundary_wrapped_filesystem_with_policy() {
-        let dir = tempdir().unwrap();
-        let config = dir.path().join("servers.json");
-        let policy = dir.path().join("boundary.yaml");
-        fs::write(
-            &config,
-            r#"{"mcpServers":{"filesystem":{"command":"boundary","args":["proxy","--server","filesystem","--","mcp-filesystem"]}}}"#,
-        )
-        .unwrap();
-        fs::write(
-            &policy,
-            r#"
-version: 1
-servers:
-  filesystem:
-    allow:
-      - tools: ["read_file", "list_directory"]
-        paths: ["./"]
-    deny:
-      - tools: ["write_file", "delete_file", "move_file"]
-"#,
-        )
-        .unwrap();
-
-        let findings = scan_config(&config, Some(&policy)).unwrap();
-        assert!(findings.is_empty());
-    }
-}
+mod tests;

@@ -1,9 +1,12 @@
+mod path_match;
+
 use std::{collections::HashMap, fs, path::Path};
 
 use anyhow::{Context, Result};
-use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
 use serde_json::Value;
+
+use path_match::{matching_rule, PathMatchMode};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct BoundaryPolicy {
@@ -34,6 +37,7 @@ pub struct Rule {
 pub enum Action {
     Allow,
     Deny,
+    Warning,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,7 +68,9 @@ impl BoundaryPolicy {
             };
         };
 
-        if let Some((index, reason)) = matching_rule(&server_policy.deny, tool, arguments) {
+        if let Some((index, reason)) =
+            matching_rule(&server_policy.deny, tool, arguments, PathMatchMode::Any)
+        {
             return Decision {
                 action: Action::Deny,
                 rule: format!("{server}.deny[{index}]"),
@@ -72,7 +78,9 @@ impl BoundaryPolicy {
             };
         }
 
-        if let Some((index, reason)) = matching_rule(&server_policy.allow, tool, arguments) {
+        if let Some((index, reason)) =
+            matching_rule(&server_policy.allow, tool, arguments, PathMatchMode::All)
+        {
             return Decision {
                 action: Action::Allow,
                 rule: format!("{server}.allow[{index}]"),
@@ -87,62 +95,35 @@ impl BoundaryPolicy {
         }
     }
 
-    pub fn has_read_only_filesystem_policy(&self) -> bool {
-        self.servers.iter().any(|(name, server)| {
-            name.contains("filesystem")
-                && !server.allow.is_empty()
-                && server.deny.iter().any(|rule| {
-                    rule.tools
-                        .iter()
-                        .any(|tool| tool == "*" || is_write_tool(tool))
-                })
-        })
+    pub fn has_read_only_filesystem_policy(&self, server: &str) -> bool {
+        self.servers
+            .get(server)
+            .or_else(|| {
+                server
+                    .contains("filesystem")
+                    .then(|| self.servers.get("filesystem"))
+                    .flatten()
+            })
+            .is_some_and(ServerPolicy::is_read_only_filesystem)
     }
 }
 
-fn matching_rule(rules: &[Rule], tool: &str, arguments: Option<&Value>) -> Option<(usize, String)> {
-    rules.iter().enumerate().find_map(|(index, rule)| {
-        if !tool_matches(&rule.tools, tool) {
-            return None;
-        }
+impl ServerPolicy {
+    fn is_read_only_filesystem(&self) -> bool {
+        let allows_only_read_tools = !self.allow.is_empty()
+            && self
+                .allow
+                .iter()
+                .flat_map(|rule| rule.tools.iter())
+                .all(|tool| is_read_tool(tool));
+        let denies_writes = self.deny.iter().any(|rule| {
+            rule.tools
+                .iter()
+                .any(|tool| tool == "*" || is_write_tool(tool))
+        });
 
-        if rule.paths.is_empty() {
-            return Some((index, format!("tool '{tool}' matched")));
-        }
-
-        let paths = extract_paths(arguments);
-        if paths.is_empty() {
-            return None;
-        }
-
-        let globset = build_globset(&rule.paths).ok()?;
-        if paths.iter().any(|path| globset.is_match(path)) {
-            Some((index, format!("tool '{tool}' matched path allowlist")))
-        } else {
-            None
-        }
-    })
-}
-
-fn tool_matches(patterns: &[String], tool: &str) -> bool {
-    patterns
-        .iter()
-        .any(|pattern| pattern == "*" || pattern == tool || pattern_matches(pattern, tool))
-}
-
-fn pattern_matches(pattern: &str, tool: &str) -> bool {
-    Glob::new(pattern)
-        .ok()
-        .and_then(|glob| glob.compile_matcher().is_match(tool).then_some(()))
-        .is_some()
-}
-
-fn build_globset(patterns: &[String]) -> Result<GlobSet> {
-    let mut builder = GlobSetBuilder::new();
-    for pattern in patterns {
-        builder.add(Glob::new(pattern)?);
+        allows_only_read_tools && denies_writes
     }
-    Ok(builder.build()?)
 }
 
 pub fn extract_tool_name(method: &str, params: Option<&Value>) -> String {
@@ -161,45 +142,15 @@ pub fn extract_arguments(params: Option<&Value>) -> Option<&Value> {
     params.and_then(|value| value.get("arguments")).or(params)
 }
 
-fn extract_paths(value: Option<&Value>) -> Vec<String> {
-    let mut paths = Vec::new();
-    if let Some(value) = value {
-        collect_paths(value, &mut paths);
+fn is_read_tool(tool: &str) -> bool {
+    if tool == "*" || is_write_tool(tool) {
+        return false;
     }
-    paths
-}
 
-fn collect_paths(value: &Value, paths: &mut Vec<String>) {
-    match value {
-        Value::Object(map) => {
-            for (key, value) in map {
-                let looks_like_path = matches!(
-                    key.as_str(),
-                    "path" | "paths" | "file" | "directory" | "root" | "source" | "target"
-                );
-                if looks_like_path {
-                    match value {
-                        Value::String(path) => paths.push(path.to_string()),
-                        Value::Array(items) => {
-                            for item in items {
-                                if let Some(path) = item.as_str() {
-                                    paths.push(path.to_string());
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                collect_paths(value, paths);
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                collect_paths(item, paths);
-            }
-        }
-        _ => {}
-    }
+    let lower = tool.to_ascii_lowercase();
+    ["read", "list", "get", "stat", "search", "find", "inspect"]
+        .iter()
+        .any(|needle| lower.contains(needle))
 }
 
 pub fn is_write_tool(tool: &str) -> bool {
@@ -212,65 +163,4 @@ pub fn is_write_tool(tool: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn policy() -> BoundaryPolicy {
-        serde_yaml::from_str(
-            r#"
-version: 1
-servers:
-  filesystem:
-    allow:
-      - tools: ["read_file", "list_directory"]
-        paths: ["./", "./docs/**"]
-    deny:
-      - tools: ["write_file", "delete_file"]
-  shell:
-    deny:
-      - tools: ["*"]
-"#,
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn allows_read_only_file_inside_allowlist() {
-        let decision = policy().decide(
-            "filesystem",
-            "read_file",
-            Some(&json!({ "path": "./docs/readme.md" })),
-        );
-        assert_eq!(decision.action, Action::Allow);
-        assert_eq!(decision.rule, "filesystem.allow[0]");
-    }
-
-    #[test]
-    fn denies_take_precedence() {
-        let decision = policy().decide(
-            "filesystem",
-            "write_file",
-            Some(&json!({ "path": "./docs/readme.md" })),
-        );
-        assert_eq!(decision.action, Action::Deny);
-        assert_eq!(decision.rule, "filesystem.deny[0]");
-    }
-
-    #[test]
-    fn denies_shell_wildcard() {
-        let decision = policy().decide("shell", "run", Some(&json!({ "cmd": "whoami" })));
-        assert_eq!(decision.action, Action::Deny);
-        assert_eq!(decision.rule, "shell.deny[0]");
-    }
-
-    #[test]
-    fn denies_outside_allowed_paths() {
-        let decision = policy().decide(
-            "filesystem",
-            "read_file",
-            Some(&json!({ "path": "../secrets.env" })),
-        );
-        assert_eq!(decision.action, Action::Deny);
-    }
-}
+mod tests;

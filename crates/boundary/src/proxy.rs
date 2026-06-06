@@ -181,10 +181,15 @@ async fn forward_server_responses(
         if let Some(id) = request_id(&response) {
             if let Some(request) = pending.lock().await.remove(&id) {
                 let findings = detect_prompt_injection(&response);
-                let action = if policy.block_prompt_injection && !findings.is_empty() {
-                    Action::Deny
+                let action = match (policy.block_prompt_injection, findings.is_empty()) {
+                    (_, true) => Action::Allow,
+                    (true, false) => Action::Deny,
+                    (false, false) => Action::Warning,
+                };
+                let audit_reason = if findings.is_empty() {
+                    request.reason.clone()
                 } else {
-                    Action::Allow
+                    "prompt-injection indicators detected in tool output".to_string()
                 };
                 audit.record(AuditEvent {
                     server: &server,
@@ -192,7 +197,7 @@ async fn forward_server_responses(
                     method: &request.method,
                     action: action.clone(),
                     rule: &request.rule,
-                    reason: &request.reason,
+                    reason: &audit_reason,
                     request: &request.request,
                     response: Some(&response),
                     findings: &findings,

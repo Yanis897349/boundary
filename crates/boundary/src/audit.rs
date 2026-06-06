@@ -52,6 +52,7 @@ impl AuditStore {
                 match event.action {
                     Action::Allow => "allow",
                     Action::Deny => "deny",
+                    Action::Warning => "warning",
                 },
                 event.rule,
                 event.reason,

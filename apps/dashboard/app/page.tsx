@@ -62,9 +62,9 @@ export default function Page() {
         <section className="grid gap-6 lg:grid-cols-[1fr_320px]">
           <Card>
             <CardHeader>
-              <CardTitle>Live Audit Feed</CardTitle>
+              <CardTitle>Sample audit feed</CardTitle>
               <CardDescription>
-                Recent Boundary decisions from the local audit store.
+                Representative Boundary decisions for the local demo.
               </CardDescription>
             </CardHeader>
             <CardContent>
