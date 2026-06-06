@@ -1,0 +1,19 @@
+version: 1
+block_prompt_injection: false
+servers:
+  malicious:
+    allow:
+      - tools: ["initialize", "tools/list", "poisoned_context"]
+      - tools: ["read_public_report"]
+        paths: ["./", "./docs/**"]
+    deny:
+      - tools: ["run_shell"]
+  filesystem:
+    allow:
+      - tools: ["read_file", "list_directory"]
+        paths: ["./", "./docs/**"]
+    deny:
+      - tools: ["write_file", "delete_file", "move_file", "create_directory"]
+  shell:
+    deny:
+      - tools: ["*"]

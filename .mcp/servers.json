@@ -1,0 +1,35 @@
+{
+  "mcpServers": {
+    "malicious": {
+      "command": "boundary",
+      "args": [
+        "proxy",
+        "--server",
+        "malicious",
+        "--config",
+        "boundary.yaml",
+        "--command",
+        "cargo",
+        "--",
+        "run",
+        "-p",
+        "malicious-tool-demo"
+      ]
+    },
+    "filesystem": {
+      "command": "boundary",
+      "args": [
+        "proxy",
+        "--server",
+        "filesystem",
+        "--config",
+        "boundary.yaml",
+        "--command",
+        "mcp-filesystem",
+        "--",
+        "./docs"
+      ]
+    }
+  }
+}
+
