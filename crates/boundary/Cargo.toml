@@ -8,9 +8,14 @@ description = "Local MCP security firewall for policy enforcement, audit logging
 
 [dependencies]
 anyhow.workspace = true
+async-stream.workspace = true
+axum.workspace = true
+bytes.workspace = true
 chrono.workspace = true
 clap.workspace = true
+futures-util.workspace = true
 globset.workspace = true
+reqwest.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -22,4 +27,3 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-

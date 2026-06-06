@@ -4,7 +4,7 @@ Boundary is a local MCP security firewall. It runs between an AI agent and MCP s
 
 ## What it shows
 
-- Stdio MCP proxy that blocks dangerous tool calls before they reach an upstream server.
+- Stdio and Streamable HTTP MCP proxies that block dangerous tool calls before they reach an upstream server.
 - YAML policy language for allow/deny rules, read-only filesystem access, shell denial, and prompt-injection handling.
 - SQLite audit log for every allow/deny decision and detected prompt-injection finding.
 - Malicious tool demo with controlled secret-read, shell, and prompt-injection scenarios.
@@ -54,6 +54,34 @@ servers:
 ```
 
 Boundary denies by default. Deny rules take precedence over allow rules.
+
+## Streamable HTTP proxy
+
+Boundary can also run a local Streamable HTTP MCP endpoint in front of a remote Streamable HTTP upstream:
+
+```bash
+cargo run -p boundary -- http-proxy \
+  --server malicious \
+  --config boundary.yaml \
+  --audit-db .boundary/audit.sqlite \
+  --listen 127.0.0.1:8787 \
+  --endpoint /mcp \
+  --upstream https://remote.example/mcp
+```
+
+Point an MCP client at the local endpoint:
+
+```json
+{
+  "mcpServers": {
+    "malicious-http": {
+      "url": "http://127.0.0.1:8787/mcp"
+    }
+  }
+}
+```
+
+The HTTP proxy validates `Origin`, binds to localhost by default, forwards MCP session/protocol headers, and passes through upstream SSE streams while inspecting matching JSON-RPC responses.
 
 ## GitHub Action
 

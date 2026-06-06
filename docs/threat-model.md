@@ -15,10 +15,10 @@ Boundary assumes a local AI agent can invoke MCP tools that may read files, run 
 - Overbroad filesystem servers without read-only policy.
 - Tool calls that should be denied by least-privilege policy.
 - Tool outputs that contain prompt-injection language.
+- Remote Streamable HTTP MCP servers accessed through Boundary's local HTTP proxy.
 
 ## Out of scope for v1
 
-- Remote Streamable HTTP MCP servers.
 - Kernel or container sandboxing.
 - Full natural-language prompt-injection classification.
 - Enterprise identity, multi-user authorization, or hosted audit storage.
@@ -29,3 +29,4 @@ Boundary assumes a local AI agent can invoke MCP tools that may read files, run 
 - Deny rules override allow rules.
 - Shell tools are blocked in the sample policy.
 - Prompt-injection findings are logged as warnings unless `block_prompt_injection: true` is enabled.
+- The Streamable HTTP proxy binds to localhost by default and validates `Origin` on incoming requests.

@@ -56,6 +56,10 @@ pub fn scan_config(config_path: &Path, policy_path: Option<&Path>) -> Result<Vec
             .map(|values| values.iter().filter_map(Value::as_str).collect::<Vec<_>>())
             .unwrap_or_default();
 
+        if command.is_empty() && server.get("url").and_then(Value::as_str).is_some() {
+            continue;
+        }
+
         if command.is_empty() {
             findings.push(error(name, "server is missing a command"));
             continue;
@@ -124,7 +128,10 @@ fn has_inline_execution(command: &str, args: &[&str]) -> bool {
 }
 
 fn is_boundary_wrapped(command: &str, args: &[&str]) -> bool {
-    command_basename(command) == "boundary" && args.first().is_some_and(|arg| *arg == "proxy")
+    command_basename(command) == "boundary"
+        && args
+            .first()
+            .is_some_and(|arg| matches!(*arg, "proxy" | "http-proxy"))
 }
 
 fn command_basename(command: &str) -> &str {

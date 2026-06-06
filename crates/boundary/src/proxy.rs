@@ -1,7 +1,7 @@
 use std::{collections::HashMap, path::PathBuf, process::Stdio, sync::Arc};
 
 use anyhow::{Context, Result};
-use serde_json::{json, Value};
+use serde_json::Value;
 use tokio::{
     io::{self, AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
@@ -9,9 +9,12 @@ use tokio::{
 };
 
 use crate::{
-    audit::{AuditEvent, AuditStore},
-    injection::detect_prompt_injection,
-    policy::{extract_arguments, extract_tool_name, Action, BoundaryPolicy},
+    audit::AuditStore,
+    enforcement::{
+        evaluate_client_message, inspect_upstream_response, request_id, ClientMessageAction,
+        PendingRequest,
+    },
+    policy::BoundaryPolicy,
 };
 
 #[derive(Debug)]
@@ -21,15 +24,6 @@ pub struct ProxyOptions {
     pub audit_db: PathBuf,
     pub command: String,
     pub args: Vec<String>,
-}
-
-#[derive(Debug, Clone)]
-struct PendingRequest {
-    request: Value,
-    method: String,
-    tool: String,
-    rule: String,
-    reason: String,
 }
 
 pub async fn run(options: ProxyOptions) -> Result<()> {
@@ -82,73 +76,23 @@ async fn forward_client_requests(
             }
         };
 
-        let method = request
-            .get("method")
-            .and_then(Value::as_str)
-            .unwrap_or("response")
-            .to_string();
-        let params = request.get("params");
-        let tool = extract_tool_name(&method, params);
-        let decision = policy.decide(&server, &tool, extract_arguments(params));
-
-        if decision.action == Action::Deny {
-            audit.record(AuditEvent {
-                server: &server,
-                tool: &tool,
-                method: &method,
-                action: Action::Deny,
-                rule: &decision.rule,
-                reason: &decision.reason,
-                request: &request,
-                response: None,
-                findings: &[],
-            })?;
-
-            if let Some(id) = request.get("id").cloned() {
-                let error = json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "error": {
-                        "code": -32001,
-                        "message": "Boundary blocked this MCP request",
-                        "data": {
-                            "rule": decision.rule,
-                            "reason": decision.reason
-                        }
-                    }
-                });
+        match evaluate_client_message(&server, &policy, &audit, &request)? {
+            ClientMessageAction::Block { error } => {
                 stdout
                     .write_all(serde_json::to_string(&error)?.as_bytes())
                     .await?;
                 stdout.write_all(b"\n").await?;
                 stdout.flush().await?;
+                continue;
             }
-            continue;
-        }
-
-        if let Some(id) = request_id(&request) {
-            pending.lock().await.insert(
-                id,
-                PendingRequest {
-                    request: request.clone(),
-                    method,
-                    tool,
-                    rule: decision.rule,
-                    reason: decision.reason,
-                },
-            );
-        } else {
-            audit.record(AuditEvent {
-                server: &server,
-                tool: &tool,
-                method: &method,
-                action: Action::Allow,
-                rule: &decision.rule,
-                reason: &decision.reason,
-                request: &request,
-                response: None,
-                findings: &[],
-            })?;
+            ClientMessageAction::Forward {
+                pending: Some(request),
+            } => {
+                if let Some(id) = request_id(&request.request) {
+                    pending.lock().await.insert(id, request);
+                }
+            }
+            ClientMessageAction::Forward { pending: None } => {}
         }
 
         upstream_stdin.write_all(line.as_bytes()).await?;
@@ -180,46 +124,14 @@ async fn forward_server_responses(
 
         if let Some(id) = request_id(&response) {
             if let Some(request) = pending.lock().await.remove(&id) {
-                let findings = detect_prompt_injection(&response);
-                let action = match (policy.block_prompt_injection, findings.is_empty()) {
-                    (_, true) => Action::Allow,
-                    (true, false) => Action::Deny,
-                    (false, false) => Action::Warning,
-                };
-                let audit_reason = if findings.is_empty() {
-                    request.reason.clone()
-                } else {
-                    "prompt-injection indicators detected in tool output".to_string()
-                };
-                audit.record(AuditEvent {
-                    server: &server,
-                    tool: &request.tool,
-                    method: &request.method,
-                    action: action.clone(),
-                    rule: &request.rule,
-                    reason: &audit_reason,
-                    request: &request.request,
-                    response: Some(&response),
-                    findings: &findings,
-                })?;
-
-                if action == Action::Deny {
-                    let blocked = json!({
-                        "jsonrpc": "2.0",
-                        "id": response.get("id").cloned().unwrap_or(Value::Null),
-                        "error": {
-                            "code": -32002,
-                            "message": "Boundary blocked tool output containing prompt-injection indicators",
-                            "data": { "findings": findings.iter().map(|finding| finding.rule).collect::<Vec<_>>() }
-                        }
-                    });
-                    stdout
-                        .write_all(serde_json::to_string(&blocked)?.as_bytes())
-                        .await?;
-                    stdout.write_all(b"\n").await?;
-                    stdout.flush().await?;
-                    continue;
-                }
+                let inspected =
+                    inspect_upstream_response(&server, &policy, &audit, &request, &response)?;
+                stdout
+                    .write_all(serde_json::to_string(&inspected)?.as_bytes())
+                    .await?;
+                stdout.write_all(b"\n").await?;
+                stdout.flush().await?;
+                continue;
             }
         }
 
@@ -229,11 +141,4 @@ async fn forward_server_responses(
     }
 
     Ok(())
-}
-
-fn request_id(value: &Value) -> Option<String> {
-    value.get("id").map(|id| match id {
-        Value::String(text) => text.clone(),
-        other => other.to_string(),
-    })
 }

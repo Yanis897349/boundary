@@ -53,6 +53,46 @@ servers:
 }
 
 #[test]
+fn accepts_boundary_http_proxy_wrapper() {
+    let dir = tempdir().unwrap();
+    let config = dir.path().join("servers.json");
+    let policy = dir.path().join("boundary.yaml");
+    fs::write(
+        &config,
+        r#"{"mcpServers":{"malicious":{"command":"boundary","args":["http-proxy","--server","malicious","--config","boundary.yaml","--upstream","https://example.invalid/mcp"]}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        &policy,
+        r#"
+version: 1
+servers:
+  malicious:
+    allow:
+      - tools: ["initialize", "tools/list"]
+"#,
+    )
+    .unwrap();
+
+    let findings = scan_config(&config, Some(&policy)).unwrap();
+    assert!(findings.is_empty());
+}
+
+#[test]
+fn skips_url_only_streamable_http_config() {
+    let dir = tempdir().unwrap();
+    let config = dir.path().join("servers.json");
+    fs::write(
+        &config,
+        r#"{"mcpServers":{"remote":{"url":"http://127.0.0.1:8787/mcp"}}}"#,
+    )
+    .unwrap();
+
+    let findings = scan_config(&config, None).unwrap();
+    assert!(findings.is_empty());
+}
+
+#[test]
 fn rejects_unwrapped_server_with_boundary_as_plain_argument() {
     let dir = tempdir().unwrap();
     let config = dir.path().join("servers.json");

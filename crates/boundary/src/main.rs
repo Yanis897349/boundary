@@ -1,10 +1,12 @@
 mod audit;
+mod enforcement;
+mod http_proxy;
 mod injection;
 mod policy;
 mod proxy;
 mod scanner;
 
-use std::path::PathBuf;
+use std::{net::SocketAddr, path::PathBuf};
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
@@ -22,6 +24,8 @@ enum Command {
     Run(RunArgs),
     /// Proxy one stdio MCP server and enforce Boundary policy.
     Proxy(ProxyArgs),
+    /// Proxy one Streamable HTTP MCP server and enforce Boundary policy.
+    HttpProxy(HttpProxyArgs),
     /// Fail when a Claude or Cursor MCP config contains unsafe servers.
     Scan(ScanArgs),
 }
@@ -56,6 +60,31 @@ struct ProxyArgs {
 }
 
 #[derive(Debug, Args)]
+struct HttpProxyArgs {
+    /// Logical server name in the policy file.
+    #[arg(long)]
+    server: String,
+    /// Boundary policy file.
+    #[arg(long)]
+    config: PathBuf,
+    /// SQLite audit database path.
+    #[arg(long, default_value = ".boundary/audit.sqlite")]
+    audit_db: PathBuf,
+    /// Local address for Boundary's Streamable HTTP endpoint.
+    #[arg(long, default_value = "127.0.0.1:8787")]
+    listen: SocketAddr,
+    /// Local MCP endpoint path.
+    #[arg(long, default_value = "/mcp")]
+    endpoint: String,
+    /// Upstream Streamable HTTP MCP endpoint URL.
+    #[arg(long)]
+    upstream: String,
+    /// Additional allowed Origin value. Localhost origins are allowed by default.
+    #[arg(long = "allow-origin")]
+    allow_origins: Vec<String>,
+}
+
+#[derive(Debug, Args)]
 struct ScanArgs {
     /// Claude Desktop or Cursor MCP JSON config.
     #[arg(long)]
@@ -81,6 +110,18 @@ async fn main() -> Result<()> {
                 audit_db: args.audit_db,
                 command: args.command,
                 args: args.args,
+            })
+            .await
+        }
+        Command::HttpProxy(args) => {
+            http_proxy::run(http_proxy::HttpProxyOptions {
+                server: args.server,
+                config: args.config,
+                audit_db: args.audit_db,
+                listen: args.listen,
+                endpoint: args.endpoint,
+                upstream: args.upstream,
+                allow_origins: args.allow_origins,
             })
             .await
         }
