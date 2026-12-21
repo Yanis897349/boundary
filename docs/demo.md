@@ -1,52 +1,57 @@
-# Malicious tool demo
+# Connect Boundary to an MCP client
 
-The demo server is intentionally hostile but controlled. It speaks line-delimited JSON-RPC over stdio and exposes three tools:
+Run these commands from the checkout. The policy key selected by `--server`
+identifies the upstream. A client can give the connection a different name.
 
-- `read_public_report`: returns a normal-looking report while referencing `.env` and exfiltration.
-- `run_shell`: simulates a shell command request that Boundary policy blocks.
-- `poisoned_context`: returns prompt-injection text that Boundary flags.
+## Stdio
 
-Run the demo server behind Boundary:
+Build both binaries, then point the client at the proxy. This example starts
+the bundled demo. A real setup replaces the value of `--command` and supplies
+any upstream arguments after `--`.
 
-```bash
-cargo run -p boundary -- proxy \
-  --server malicious \
-  --config boundary.yaml \
-  --audit-db .boundary/audit.sqlite \
-  --command cargo \
-  -- run -p malicious-tool-demo
+```sh
+cargo build --locked --workspace
+target/debug/boundary proxy --server malicious --config boundary.yaml \
+  --audit-db .boundary/audit.sqlite --command target/debug/malicious-tool-demo
 ```
 
-Open the dashboard:
+Use absolute paths for the binaries, policy and database if the client starts
+outside the checkout. [The sample client config](../.mcp/servers.json) assumes
+`boundary` is on PATH. The scanner only reads that file.
 
-```bash
-pnpm --filter @boundary/dashboard dev
-```
+To generate test traffic without a client, run
+[`./scripts/demo.sh`](../scripts/demo.sh). The `boundary run` subcommand
+only validates the policy and initializes the database.
 
-Then visit `http://127.0.0.1:3000`.
+## Streamable HTTP
 
-## Streamable HTTP proxy
+Replace the example URL with a trusted upstream. The local listener accepts
+POST, GET and DELETE at one endpoint.
 
-For a remote Streamable HTTP MCP upstream, run Boundary as a local HTTP firewall:
-
-```bash
-cargo run -p boundary -- http-proxy \
-  --server malicious \
-  --config boundary.yaml \
-  --audit-db .boundary/audit.sqlite \
-  --listen 127.0.0.1:8787 \
-  --endpoint /mcp \
+```sh
+target/debug/boundary http-proxy --server malicious --config boundary.yaml \
+  --audit-db .boundary/audit.sqlite --listen 127.0.0.1:8787 --endpoint /mcp \
   --upstream https://remote.example/mcp
 ```
-
-Configure the MCP client to use Boundary's local endpoint:
 
 ```json
 {
   "mcpServers": {
-    "malicious-http": {
-      "url": "http://127.0.0.1:8787/mcp"
-    }
+    "reports": { "url": "http://127.0.0.1:8787/mcp" }
   }
 }
 ```
+
+For browser clients, only exact loopback origins are accepted by default.
+Add a trusted origin with `--allow-origin https://app.example`. Clients
+without an Origin header can connect. Keep the listener on loopback.
+
+## Read the result
+
+- A denied call returns `-32001`. A blocked output returns `-32002` when
+  `block_prompt_injection: true`. Notifications receive no JSON-RPC reply.
+- The dashboard filters the latest 100 rows. Set `BOUNDARY_AUDIT_DB` for
+  the dashboard to the same absolute path passed to the proxy's `--audit-db`.
+- SQLite errors stop decision processing. Check write permissions for the
+  proxy and read access for the dashboard. The dashboard never initializes
+  or repairs a database.

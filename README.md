@@ -1,111 +1,66 @@
 # Boundary
 
-Boundary is a local MCP security firewall. It runs between an AI agent and MCP servers, inspects tool calls, enforces least-privilege policy, records audit events, flags prompt-injection attempts, and fails CI when MCP configs are unsafe.
+A local policy proxy for Model Context Protocol (MCP) servers. Boundary checks
+calls against a YAML policy before forwarding them over stdio or Streamable
+HTTP. It records allow, deny and warning decisions in SQLite.
 
-## What it shows
+## Try three calls
 
-- Stdio and Streamable HTTP MCP proxies that block dangerous tool calls before they reach an upstream server.
-- YAML policy language for allow/deny rules, read-only filesystem access, shell denial, and prompt-injection handling.
-- SQLite audit log for every allow/deny decision and detected prompt-injection finding.
-- Malicious tool demo with controlled secret-read, shell, and prompt-injection scenarios.
-- Simple shadcn/Tailwind audit dashboard.
-- GitHub Action that fails CI for unsafe Claude Desktop or Cursor MCP configs.
+With stable Rust and a POSIX shell, run from the repository root
 
-## Quick start
-
-```bash
-pnpm install
-cargo test
-pnpm --filter @boundary/dashboard dev
+```sh
+./scripts/demo.sh
 ```
 
-In another terminal:
+The bundled server simulates a tool call. It never runs a shell command or
+reads a secret. The [example policy](boundary.yaml) produces these decisions.
 
-```bash
-cargo run -p boundary -- run --config boundary.yaml
+| Request | Result |
+| --- | --- |
+| `initialize` | Allowed |
+| `run_shell` | Denied locally with JSON-RPC error `-32001` |
+| `poisoned_context` | Returned with a warning in the audit log |
+
+To inspect the decisions, use Node 22.13+ and pnpm 10.30.1.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm dev
 ```
 
-Scan the safe sample config:
+Open [the audit log](http://127.0.0.1:3000). Refresh to read the latest 100
+events from `.boundary/audit.sqlite`. Set `BOUNDARY_AUDIT_DB` to an absolute
+path for a different database. The dashboard opens it read-only.
 
-```bash
-cargo run -p boundary -- scan --config .mcp/servers.json --policy boundary.yaml
+## Connect a server
+
+Start with [the setup guide](docs/demo.md) for a stdio wrapper and an HTTP
+endpoint. Use a separate policy entry per logical server. Unknown tools
+are denied. A matching deny rule takes precedence over an allow rule.
+
+Boundary filters messages. The upstream process still has its operating
+system permissions. Output detection uses fixed phrases and warns by
+default. Read [the threat model](docs/threat-model.md) before relying on it.
+
+## Check a client config
+
+```sh
+cargo run --locked -p boundary -- scan --config .mcp/servers.json --policy boundary.yaml
 ```
 
-Scan the unsafe sample config:
-
-```bash
-cargo run -p boundary -- scan --config .mcp/unsafe-servers.json --policy boundary.yaml
-```
-
-## Policy example
-
-```yaml
-version: 1
-servers:
-  filesystem:
-    allow:
-      - tools: ["read_file", "list_directory"]
-        paths: ["./", "./docs/**"]
-    deny:
-      - tools: ["write_file", "delete_file", "move_file"]
-  shell:
-    deny:
-      - tools: ["*"]
-```
-
-Boundary denies by default. Deny rules take precedence over allow rules.
-
-## Streamable HTTP proxy
-
-Boundary can also run a local Streamable HTTP MCP endpoint in front of a remote Streamable HTTP upstream:
-
-```bash
-cargo run -p boundary -- http-proxy \
-  --server malicious \
-  --config boundary.yaml \
-  --audit-db .boundary/audit.sqlite \
-  --listen 127.0.0.1:8787 \
-  --endpoint /mcp \
-  --upstream https://remote.example/mcp
-```
-
-Point an MCP client at the local endpoint:
-
-```json
-{
-  "mcpServers": {
-    "malicious-http": {
-      "url": "http://127.0.0.1:8787/mcp"
-    }
-  }
-}
-```
-
-The HTTP proxy validates `Origin`, binds to localhost by default, forwards MCP session/protocol headers, and passes through upstream SSE streams while inspecting matching JSON-RPC responses.
-
-## GitHub Action
-
-```yaml
-- uses: ./.github/actions/boundary-scan
-  with:
-    config: .mcp/servers.json
-    policy: boundary.yaml
-```
-
-The action fails on direct shell servers, inline execution flags, missing Boundary wrappers, and broad filesystem access without an explicit read-only policy.
+The scanner parses configuration without running the listed commands.
+The [unsafe fixture](.mcp/unsafe-servers.json) should fail the same check.
+Never launch its entries. CI runs the [local composite action](.github/actions/boundary-scan/action.yml)
+after checkout with Rust installed.
 
 ## Development
 
-```bash
-cargo fmt
-cargo test
-cargo clippy --workspace --all-targets -- -D warnings
-pnpm lint
-pnpm test
-pnpm build
-pnpm test:e2e
+```sh
+pnpm exec playwright install chromium webkit
+pnpm check
 ```
 
-## License
+The browser tests use the demo server and a disposable database. See
+[AGENTS.md](AGENTS.md) for the Rust-only and focused checks.
 
-MIT
+[MIT license](LICENSE)
