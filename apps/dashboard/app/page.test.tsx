@@ -1,17 +1,18 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import Page from "@/app/page";
+import { AuditLog } from "@/components/audit-log";
 
-describe("Page", () => {
-  it("renders audit dashboard state with shadcn primitives", () => {
-    render(<Page />);
-
-    expect(
-      screen.getByRole("heading", { name: "Boundary Audit Dashboard" }),
-    ).toBeInTheDocument();
-    expect(screen.getByText("Sample audit feed")).toBeInTheDocument();
-    expect(screen.getAllByText("deny").length).toBeGreaterThan(0);
-    expect(screen.getByText("config-safety")).toBeInTheDocument();
+describe("Audit log", () => {
+  it("distinguishes a missing database, an unreadable database and a quiet log", () => {
+    const { rerender } = render(<AuditLog feed={{ status: "missing" }} />);
+    expect(screen.getByRole("status")).toHaveTextContent("./scripts/demo.sh");
+    rerender(<AuditLog feed={{ status: "unavailable" }} />);
+    expect(screen.getByRole("status")).toHaveTextContent("Could not read");
+    rerender(<AuditLog feed={{ status: "ready", events: [] }} />);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "No decisions recorded",
+    );
+    expect(screen.queryByRole("listitem")).not.toBeInTheDocument();
   });
 });

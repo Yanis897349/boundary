@@ -1,10 +1,57 @@
 use std::path::{Component, Path};
 
-use anyhow::Result;
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use anyhow::{ensure, Context, Result};
+use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
+use serde::Deserialize;
 use serde_json::Value;
 
-use super::Rule;
+#[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "RuleConfig")]
+pub(super) struct Rule {
+    pub(super) tools: Vec<String>,
+    tool_matcher: GlobSet,
+    paths: Option<GlobSet>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleConfig {
+    tools: Vec<String>,
+    paths: Option<Vec<String>>,
+}
+
+impl TryFrom<RuleConfig> for Rule {
+    type Error = anyhow::Error;
+
+    fn try_from(config: RuleConfig) -> Result<Self> {
+        ensure!(!config.tools.is_empty(), "a rule needs at least one tool");
+        let mut tools = GlobSetBuilder::new();
+        for pattern in &config.tools {
+            ensure!(!pattern.trim().is_empty(), "empty tool pattern");
+            tools.add(Glob::new(pattern)?);
+        }
+        let paths = config
+            .paths
+            .map(|patterns| -> Result<_> {
+                ensure!(
+                    !patterns.is_empty(),
+                    "omit paths or supply at least one pattern"
+                );
+                let mut builder = GlobSetBuilder::new();
+                for pattern in patterns {
+                    let pattern = normalize(&pattern).context("invalid path pattern")?;
+                    builder.add(GlobBuilder::new(&pattern).literal_separator(true).build()?);
+                }
+                Ok(builder.build()?)
+            })
+            .transpose()?;
+        Ok(Self {
+            tools: config.tools,
+            tool_matcher: tools.build()?,
+            paths,
+        })
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum PathMatchMode {
@@ -16,140 +63,95 @@ pub(super) fn matching_rule(
     rules: &[Rule],
     tool: &str,
     arguments: Option<&Value>,
-    path_match_mode: PathMatchMode,
+    mode: PathMatchMode,
 ) -> Option<(usize, String)> {
+    let mut paths = None;
     rules.iter().enumerate().find_map(|(index, rule)| {
-        if !tool_matches(&rule.tools, tool) {
+        if !rule.tool_matcher.is_match(tool) {
             return None;
         }
-
-        if rule.paths.is_empty() {
+        let Some(matcher) = &rule.paths else {
             return Some((index, format!("tool '{tool}' matched")));
-        }
-
-        let paths = extract_paths(arguments)
-            .into_iter()
-            .map(|path| normalize_policy_path(&path))
-            .collect::<Option<Vec<_>>>()?;
-        if paths.is_empty() {
-            return None;
-        }
-
-        let globset = build_globset(&rule.paths).ok()?;
-        let matched = match path_match_mode {
-            PathMatchMode::All => paths.iter().all(|path| globset.is_match(path)),
-            PathMatchMode::Any => paths.iter().any(|path| globset.is_match(path)),
         };
-        if matched {
-            Some((index, format!("tool '{tool}' matched path rule")))
-        } else {
-            None
-        }
+
+        let paths = paths.get_or_insert_with(|| extract_paths(arguments));
+        let matched = match (mode, paths) {
+            // An unparseable path cannot establish that a deny rule is inapplicable.
+            (PathMatchMode::Any, None) => true,
+            (PathMatchMode::All, None) => false,
+            (PathMatchMode::Any, Some(paths)) => paths.iter().any(|path| matcher.is_match(path)),
+            (PathMatchMode::All, Some(paths)) => {
+                !paths.is_empty() && paths.iter().all(|path| matcher.is_match(path))
+            }
+        };
+        matched.then(|| (index, format!("tool '{tool}' matched path rule")))
     })
 }
 
-fn tool_matches(patterns: &[String], tool: &str) -> bool {
-    patterns
-        .iter()
-        .any(|pattern| pattern == "*" || pattern == tool || pattern_matches(pattern, tool))
-}
-
-fn pattern_matches(pattern: &str, tool: &str) -> bool {
-    Glob::new(pattern)
-        .ok()
-        .and_then(|glob| glob.compile_matcher().is_match(tool).then_some(()))
-        .is_some()
-}
-
-fn build_globset(patterns: &[String]) -> Result<GlobSet> {
-    let mut builder = GlobSetBuilder::new();
-    for pattern in patterns {
-        let normalized_pattern =
-            normalize_policy_pattern(pattern).unwrap_or_else(|| pattern.to_string());
-        builder.add(Glob::new(&normalized_pattern)?);
-    }
-    Ok(builder.build()?)
-}
-
-fn normalize_policy_pattern(pattern: &str) -> Option<String> {
-    let wildcard_index = pattern.find(['*', '?', '[', '{']);
-    if let Some(index) = wildcard_index {
-        let (prefix, suffix) = pattern.split_at(index);
-        let normalized_prefix = normalize_policy_path(prefix)?;
-        if normalized_prefix == "." {
-            Some(suffix.trim_start_matches('/').to_string())
-        } else {
-            Some(format!(
-                "{}/{}",
-                normalized_prefix,
-                suffix.trim_start_matches('/')
-            ))
-        }
-    } else {
-        normalize_policy_path(pattern)
-    }
-}
-
-fn extract_paths(value: Option<&Value>) -> Vec<String> {
+fn extract_paths(value: Option<&Value>) -> Option<Vec<String>> {
     let mut paths = Vec::new();
     if let Some(value) = value {
-        collect_paths(value, &mut paths);
+        collect_paths(value, &mut paths)?;
     }
-    paths
+    Some(paths)
 }
 
-fn collect_paths(value: &Value, paths: &mut Vec<String>) {
+fn collect_paths(value: &Value, paths: &mut Vec<String>) -> Option<()> {
     match value {
         Value::Object(map) => {
             for (key, value) in map {
-                let looks_like_path = matches!(
+                if matches!(
                     key.as_str(),
                     "path" | "paths" | "file" | "directory" | "root" | "source" | "target"
-                );
-                if looks_like_path {
-                    match value {
-                        Value::String(path) => paths.push(path.to_string()),
-                        Value::Array(items) => {
-                            for item in items {
-                                if let Some(path) = item.as_str() {
-                                    paths.push(path.to_string());
-                                }
-                            }
+                ) {
+                    if let Value::Array(items) = value {
+                        if items.is_empty() {
+                            return None;
                         }
-                        _ => {}
+                        for item in items {
+                            paths.push(normalize(item.as_str()?)?);
+                        }
+                    } else {
+                        paths.push(normalize(value.as_str()?)?);
                     }
+                } else {
+                    collect_paths(value, paths)?;
                 }
-                collect_paths(value, paths);
             }
         }
         Value::Array(items) => {
             for item in items {
-                collect_paths(item, paths);
+                collect_paths(item, paths)?;
             }
         }
         _ => {}
     }
+    Some(())
 }
 
-fn normalize_policy_path(path: &str) -> Option<String> {
-    let mut parts = Vec::new();
+// Apply the same lexical normalization to patterns and arguments. Only **
+// spans directory separators. File resolution remains the upstream's job.
+fn normalize(path: &str) -> Option<String> {
+    if path.trim().is_empty() || path.contains('\0') {
+        return None;
+    }
     let source = Path::new(path);
-
+    let mut parts = Vec::new();
     for component in source.components() {
         match component {
-            Component::CurDir => {}
-            Component::Normal(part) => parts.push(part.to_string_lossy().to_string()),
+            Component::CurDir | Component::RootDir => {}
+            Component::Normal(part) => parts.push(part.to_str()?),
             Component::ParentDir => {
                 parts.pop()?;
             }
-            Component::RootDir | Component::Prefix(_) => {
-                parts.push(component.as_os_str().to_string_lossy().to_string());
-            }
+            Component::Prefix(prefix) => parts.push(prefix.as_os_str().to_str()?),
         }
     }
 
-    if parts.is_empty() {
-        Some(".".to_string())
+    if source.is_absolute() && !matches!(source.components().next(), Some(Component::Prefix(_))) {
+        Some(format!("/{}", parts.join("/")))
+    } else if parts.is_empty() {
+        Some(".".to_owned())
     } else {
         Some(parts.join("/"))
     }

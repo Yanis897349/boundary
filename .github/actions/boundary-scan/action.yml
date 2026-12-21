@@ -16,4 +16,4 @@ runs:
       env:
         BOUNDARY_CONFIG: ${{ inputs.config }}
         BOUNDARY_POLICY: ${{ inputs.policy }}
-      run: cargo run -p boundary -- scan --config "$BOUNDARY_CONFIG" --policy "$BOUNDARY_POLICY"
+      run: cargo run --locked -p boundary -- scan --config "$BOUNDARY_CONFIG" --policy "$BOUNDARY_POLICY"

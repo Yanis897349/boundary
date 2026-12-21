@@ -1,10 +1,10 @@
 use std::{fs, path::Path};
 
 use anyhow::{Context, Result};
-use reqwest::Url;
+use clap::Parser;
 use serde_json::Value;
 
-use crate::policy::BoundaryPolicy;
+use crate::{is_local_http_url, policy::BoundaryPolicy, Cli, Command};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Severity {
@@ -51,15 +51,24 @@ pub fn scan_config(config_path: &Path, policy_path: Option<&Path>) -> Result<Vec
 
     for (name, server) in servers {
         let command = server.get("command").and_then(Value::as_str).unwrap_or("");
-        let args = server
-            .get("args")
-            .and_then(Value::as_array)
-            .map(|values| values.iter().filter_map(Value::as_str).collect::<Vec<_>>())
-            .unwrap_or_default();
+        if server.get("command").is_some() && server.get("url").is_some() {
+            findings.push(error(name, "choose either command or url"));
+            continue;
+        }
+        let args = match server.get("args") {
+            None => Vec::new(),
+            Some(Value::Array(values)) if values.iter().all(Value::is_string) => {
+                values.iter().filter_map(Value::as_str).collect()
+            }
+            _ => {
+                findings.push(error(name, "args must be an array of strings"));
+                continue;
+            }
+        };
 
         if command.is_empty() {
             if let Some(url) = server.get("url").and_then(Value::as_str) {
-                if is_local_boundary_url(url) {
+                if is_local_http_url(url) {
                     continue;
                 }
                 findings.push(error(
@@ -86,14 +95,20 @@ pub fn scan_config(config_path: &Path, policy_path: Option<&Path>) -> Result<Vec
             ));
         }
 
-        if !is_boundary_wrapped(command, &args) {
-            findings.push(error(name, "server is not wrapped by the Boundary proxy"));
+        let policy_server = wrapped_server(command, &args);
+        if policy_server.is_none() {
+            findings.push(error(
+                name,
+                "server is not wrapped by a valid Boundary proxy command",
+            ));
         }
 
         if looks_like_filesystem_server(name, command, &args)
             && !policy
                 .as_ref()
-                .map(|policy| policy.has_read_only_filesystem_policy(name))
+                .map(|policy| {
+                    policy.has_read_only_filesystem_policy(policy_server.as_deref().unwrap_or(name))
+                })
                 .unwrap_or(false)
         {
             findings.push(error(
@@ -134,11 +149,20 @@ fn has_inline_execution(command: &str, args: &[&str]) -> bool {
         )
 }
 
-fn is_boundary_wrapped(command: &str, args: &[&str]) -> bool {
-    command_basename(command) == "boundary"
-        && args
-            .first()
-            .is_some_and(|arg| matches!(*arg, "proxy" | "http-proxy"))
+// Parse the same arguments the CLI will execute. MCP display names can
+// differ from the logical policy server selected by --server.
+fn wrapped_server(command: &str, args: &[&str]) -> Option<String> {
+    if command_basename(command) != "boundary" {
+        return None;
+    }
+    match Cli::try_parse_from(std::iter::once(command).chain(args.iter().copied()))
+        .ok()?
+        .command
+    {
+        Command::Proxy(args) => Some(args.server),
+        Command::HttpProxy(args) => Some(args.server),
+        _ => None,
+    }
 }
 
 fn command_basename(command: &str) -> &str {
@@ -148,15 +172,6 @@ fn command_basename(command: &str) -> &str {
 fn looks_like_filesystem_server(name: &str, command: &str, args: &[&str]) -> bool {
     let haystack = format!("{} {} {}", name, command, args.join(" ")).to_ascii_lowercase();
     haystack.contains("filesystem") || haystack.contains("file-system")
-}
-
-fn is_local_boundary_url(url: &str) -> bool {
-    Url::parse(url).ok().is_some_and(|url| {
-        matches!(
-            url.host_str(),
-            Some("localhost") | Some("127.0.0.1") | Some("::1")
-        )
-    })
 }
 
 #[cfg(test)]

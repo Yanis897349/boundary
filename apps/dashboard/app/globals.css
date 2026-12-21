@@ -13,6 +13,7 @@
   --border: 150 10% 20%;
   --destructive: 5 100% 68%;
   --destructive-foreground: 0 0% 100%;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas;
   --radius: 0.5rem;
   background: hsl(var(--background));
   color: hsl(var(--foreground));
@@ -30,5 +31,5 @@ body {
   margin: 0;
   min-height: 100vh;
   background: hsl(var(--background));
-  font-family: "Aptos", "Iowan Old Style", "Palatino Linotype", serif;
+  font-family: ui-sans-serif, system-ui, sans-serif;
 }
