@@ -1,4 +1,9 @@
-use std::{collections::HashMap, path::PathBuf, process::Stdio};
+use std::{
+    collections::HashMap,
+    io::{BufRead, Read},
+    path::PathBuf,
+    process::Stdio,
+};
 
 use anyhow::{ensure, Context, Result};
 use futures_util::StreamExt;
@@ -6,7 +11,7 @@ use serde_json::Value;
 use tokio::{
     io::{self, AsyncWrite, AsyncWriteExt},
     process::{ChildStdin, ChildStdout, Command},
-    sync::Mutex,
+    sync::{mpsc, Mutex},
 };
 use tokio_util::codec::{FramedRead, LinesCodec};
 
@@ -55,10 +60,16 @@ pub async fn run(options: ProxyOptions) -> Result<()> {
 
     let input = child.stdin.take().context("upstream stdin unavailable")?;
     let output = child.stdout.take().context("upstream stdout unavailable")?;
-    tokio::try_join!(
-        session.forward_requests(input),
-        session.forward_responses(output)
-    )?;
+    let responses = session.forward_responses(output);
+    tokio::pin!(responses);
+    tokio::select! {
+        result = session.forward_requests(input) => {
+            result?;
+            // Client EOF closes the upstream writer. Drain any final replies.
+            responses.await?;
+        }
+        result = &mut responses => result?,
+    }
     let status = child.wait().await?;
     ensure!(status.success(), "upstream exited with {status}");
     ensure!(
@@ -68,15 +79,48 @@ pub async fn run(options: ProxyOptions) -> Result<()> {
     Ok(())
 }
 
+// Tokio's stdin uses an uncancellable blocking read that can hold runtime
+// shutdown open after the upstream exits. Only this CLI thread owns stdin.
+fn client_lines() -> mpsc::Receiver<io::Result<Vec<u8>>> {
+    let (writer, reader) = mpsc::channel(1);
+    std::thread::spawn(move || {
+        let mut input = std::io::stdin().lock();
+        loop {
+            let mut line = Vec::new();
+            let read = input
+                .by_ref()
+                .take((MAX_MESSAGE_BYTES + 2) as u64)
+                .read_until(b'\n', &mut line);
+            match read {
+                Ok(0) => break,
+                Ok(_) => {
+                    if line.last() == Some(&b'\n') {
+                        line.pop();
+                    }
+                    if line.last() == Some(&b'\r') {
+                        line.pop();
+                    }
+                    if writer.blocking_send(Ok(line)).is_err() {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    let _ = writer.blocking_send(Err(error));
+                    break;
+                }
+            }
+        }
+    });
+    reader
+}
+
 impl Session {
     async fn forward_requests(&self, mut upstream: ChildStdin) -> Result<()> {
-        let mut lines = FramedRead::new(
-            io::stdin(),
-            LinesCodec::new_with_max_length(MAX_MESSAGE_BYTES),
-        );
-        while let Some(line) = lines.next().await {
+        let mut lines = client_lines();
+        while let Some(line) = lines.recv().await {
             let line = line?;
-            let Ok(request) = serde_json::from_str::<Value>(&line) else {
+            ensure!(line.len() <= MAX_MESSAGE_BYTES, "client message too large");
+            let Ok(request) = serde_json::from_slice::<Value>(&line) else {
                 self.reply(&serde_json::json!({"jsonrpc":"2.0", "id":null,
                     "error":{"code":-32700,"message":"Parse error"}}))
                     .await?;
