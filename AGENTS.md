@@ -20,6 +20,9 @@ the pnpm version in [package.json](package.json). Run commands at the root.
   response bodies in audit rows, the dashboard or committed fixtures with user data.
 - Keep [the threat model](docs/threat-model.md), sample policy and regression
   cases aligned. Include an allowed and denied example for changes to matching.
+- Check dependency changes with `cargo deny --locked check advisories` and
+  `pnpm audit`. Test policy parser changes against [the example](boundary.yaml)
+  and the invalid documents in [policy tests](crates/boundary/src/policy/tests.rs).
 - Run `./scripts/check-rust.sh` for Rust changes. With browser dependencies
   installed, `pnpm check` also builds and tests the dashboard, exercises the
   stdio demo in isolation and scans the example config.

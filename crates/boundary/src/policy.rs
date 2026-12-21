@@ -45,8 +45,18 @@ impl BoundaryPolicy {
     pub fn load(path: &Path) -> Result<Self> {
         let raw = fs::read_to_string(path)
             .with_context(|| format!("failed to read policy {}", path.display()))?;
-        let policy: Self = serde_yaml::from_str(&raw)
-            .with_context(|| format!("failed to parse policy {}", path.display()))?;
+        Self::parse(&raw).with_context(|| format!("failed to parse policy {}", path.display()))
+    }
+
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
+        // A server's effective rules must come from a single, explicit entry.
+        let options = serde_saphyr::options! {
+            duplicate_keys: serde_saphyr::DuplicateKeyPolicy::Error,
+            merge_keys: serde_saphyr::MergeKeyPolicy::Error,
+            reject_unsupported_tags: true,
+            with_snippet: false,
+        };
+        let policy: Self = serde_saphyr::from_str_with_options(raw, options)?;
         if policy.version != 1 {
             anyhow::bail!("unsupported policy version {}", policy.version);
         }

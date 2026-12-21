@@ -30,7 +30,7 @@ impl TestAudit {
 }
 
 fn test_policy(block_prompt_injection: bool) -> BoundaryPolicy {
-    serde_yaml::from_str(&format!(
+    BoundaryPolicy::parse(&format!(
         r#"
 version: 1
 block_prompt_injection: {block_prompt_injection}

@@ -3,7 +3,7 @@ use serde_json::json;
 use super::*;
 
 fn policy() -> BoundaryPolicy {
-    serde_yaml::from_str(
+    BoundaryPolicy::parse(
         r#"
 version: 1
 servers:
@@ -88,7 +88,7 @@ fn validates_read_only_filesystem_policy_by_server() {
 
 #[test]
 fn rejects_filesystem_policy_that_allows_write_tools() {
-    let policy: BoundaryPolicy = serde_yaml::from_str(
+    let policy = BoundaryPolicy::parse(
         r#"
 version: 1
 servers:
@@ -106,6 +106,20 @@ servers:
 }
 
 #[test]
+fn rejects_ambiguous_policy_documents() {
+    for config in [
+        "version: 2",
+        "version: 1\n---\nversion: 1",
+        "version: 1\nservers:\n  files: {}\n  files: {}",
+        "version: 1\nservers:\n  files: { deny: [], deny: [] }",
+        "version: 1\nservers:\n  files: { <<: { allow: [] } }",
+        "version: 1\nservers:\n  files: !unsupported {}",
+    ] {
+        assert!(BoundaryPolicy::parse(config).is_err(), "{config}");
+    }
+}
+
+#[test]
 fn rejects_mistyped_rules_during_policy_loading() {
     for rule in [
         r#"{ tools: [read_file], path: [docs] }"#,
@@ -115,16 +129,13 @@ fn rejects_mistyped_rules_during_policy_loading() {
         r#"{ tools: [] }"#,
     ] {
         let config = format!("version: 1\nservers:\n  files:\n    deny:\n      - {rule}\n");
-        assert!(
-            serde_yaml::from_str::<BoundaryPolicy>(&config).is_err(),
-            "{rule}"
-        );
+        assert!(BoundaryPolicy::parse(&config).is_err(), "{rule}");
     }
 }
 
 #[test]
 fn distinguishes_filename_globs_from_recursive_paths() {
-    let policy: BoundaryPolicy = serde_yaml::from_str(
+    let policy = BoundaryPolicy::parse(
         r#"
 version: 1
 servers:
