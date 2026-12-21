@@ -9,7 +9,7 @@ use crate::{
 
 #[derive(Debug, Clone)]
 pub struct PendingRequest {
-    pub request: Value,
+    pub id: String,
     pub method: String,
     pub tool: String,
     pub rule: String,
@@ -34,13 +34,26 @@ pub fn evaluate_client_message(
         });
     }
 
+    let id = request_id(message);
+    if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+        || (message.get("id").is_some() && id.is_none())
+    {
+        return Ok(invalid_message());
+    }
+
     let Some(method) = message.get("method").and_then(Value::as_str) else {
-        audit_transport_message(server, audit, message, "response")?;
+        if message.get("method").is_some()
+            || id.is_none()
+            || (message.get("result").is_some() == message.get("error").is_some())
+        {
+            return Ok(invalid_message());
+        }
+        audit_transport_message(server, audit, "response")?;
         return Ok(ClientMessageAction::Forward { pending: None });
     };
 
-    if request_id(message).is_none() && method.starts_with("notifications/") {
-        audit_transport_message(server, audit, message, method)?;
+    if id.is_none() && method.starts_with("notifications/") {
+        audit_transport_message(server, audit, method)?;
         return Ok(ClientMessageAction::Forward { pending: None });
     }
 
@@ -56,19 +69,17 @@ pub fn evaluate_client_message(
             action: Action::Deny,
             rule: &decision.rule,
             reason: &decision.reason,
-            request: message,
-            response: None,
             findings: &[],
         })?;
 
         return Ok(ClientMessageAction::Block {
-            error: request_id(message).map(|_| {
+            error: id.map(|_| {
                 blocked_request_error(message.get("id").cloned().unwrap_or(Value::Null), &decision)
             }),
         });
     }
 
-    if request_id(message).is_none() {
+    let Some(id) = id else {
         audit.record(AuditEvent {
             server,
             tool: &tool,
@@ -76,16 +87,14 @@ pub fn evaluate_client_message(
             action: Action::Allow,
             rule: &decision.rule,
             reason: &decision.reason,
-            request: message,
-            response: None,
             findings: &[],
         })?;
         return Ok(ClientMessageAction::Forward { pending: None });
-    }
+    };
 
     Ok(ClientMessageAction::Forward {
         pending: Some(PendingRequest {
-            request: message.clone(),
+            id,
             method: method.to_string(),
             tool,
             rule: decision.rule,
@@ -120,8 +129,6 @@ pub fn inspect_upstream_response(
         action: action.clone(),
         rule: &pending.rule,
         reason: &audit_reason,
-        request: &pending.request,
-        response: Some(response),
         findings: &findings,
     })?;
 
@@ -136,10 +143,20 @@ pub fn inspect_upstream_response(
 }
 
 pub fn request_id(value: &Value) -> Option<String> {
-    value.get("id").map(|id| match id {
-        Value::String(text) => text.clone(),
-        other => other.to_string(),
-    })
+    // JSON serialization preserves the distinction between e.g. 7 and "7".
+    match value.get("id")? {
+        id @ (Value::Number(_) | Value::String(_)) => Some(id.to_string()),
+        _ => None,
+    }
+}
+
+fn invalid_message() -> ClientMessageAction {
+    ClientMessageAction::Block {
+        error: Some(json!({
+            "jsonrpc": "2.0", "id": null,
+            "error": {"code": -32600, "message": "Invalid JSON-RPC message"}
+        })),
+    }
 }
 
 pub fn blocked_request_error(id: Value, decision: &Decision) -> Value {
@@ -180,12 +197,7 @@ fn batch_unsupported_error() -> Value {
     })
 }
 
-fn audit_transport_message(
-    server: &str,
-    audit: &AuditStore,
-    message: &Value,
-    method: &str,
-) -> Result<()> {
+fn audit_transport_message(server: &str, audit: &AuditStore, method: &str) -> Result<()> {
     audit.record(AuditEvent {
         server,
         tool: method,
@@ -193,8 +205,6 @@ fn audit_transport_message(
         action: Action::Allow,
         rule: "transport",
         reason: "transport message forwarded",
-        request: message,
-        response: None,
         findings: &[],
     })?;
     Ok(())
@@ -339,7 +349,7 @@ servers:
     fn warns_on_prompt_injection_when_not_blocking() {
         let audit = TestAudit::new();
         let pending = PendingRequest {
-            request: json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"poisoned_context"}}),
+            id: "1".into(),
             method: "tools/call".to_string(),
             tool: "poisoned_context".to_string(),
             rule: "malicious.allow[0]".to_string(),
@@ -363,7 +373,7 @@ servers:
     fn blocks_prompt_injection_when_configured() {
         let audit = TestAudit::new();
         let pending = PendingRequest {
-            request: json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"poisoned_context"}}),
+            id: "1".into(),
             method: "tools/call".to_string(),
             tool: "poisoned_context".to_string(),
             rule: "malicious.allow[0]".to_string(),
@@ -381,5 +391,57 @@ servers:
         .unwrap();
 
         assert_eq!(inspected["error"]["code"], -32002);
+    }
+
+    #[test]
+    fn distinguishes_string_and_number_ids_and_rejects_malformed_requests() {
+        assert_ne!(
+            request_id(&json!({"id": 7})),
+            request_id(&json!({"id": "7"}))
+        );
+        let audit = TestAudit::new();
+        for message in [
+            json!({"jsonrpc":"2.0","method":"initialize","id":null}),
+            json!({"jsonrpc":"2.0","method":1,"id":2}),
+            json!({"jsonrpc":"2.0","id":2}),
+            json!({"jsonrpc":"1.0","id":2,"method":"initialize"}),
+        ] {
+            let ClientMessageAction::Block { error: Some(error) } =
+                evaluate_client_message("malicious", &policy(false), &audit.store, &message)
+                    .unwrap()
+            else {
+                panic!("expected invalid message")
+            };
+            assert_eq!(error["error"]["code"], -32600);
+        }
+    }
+
+    #[test]
+    fn audit_preserves_the_decision_and_findings_without_the_payloads() {
+        let audit = TestAudit::new();
+        let policy = policy(false);
+        let request = json!({"jsonrpc":"2.0","id":"7","method":"tools/call","params":{"name":"poisoned_context","arguments":{"value":"private input"}}});
+        let ClientMessageAction::Forward {
+            pending: Some(pending),
+        } = evaluate_client_message("malicious", &policy, &audit.store, &request).unwrap()
+        else {
+            panic!("expected the call to reach the demo")
+        };
+        let response = json!({"jsonrpc":"2.0","id":"7","result":{"content":"private output .env"}});
+        inspect_upstream_response("malicious", &policy, &audit.store, &pending, &response).unwrap();
+
+        let db = rusqlite::Connection::open(audit._dir.path().join("audit.sqlite")).unwrap();
+        let (action, request, response, findings): (String, String, Option<String>, String) = db
+            .query_row(
+                "SELECT action, request_json, response_json, findings_json FROM audit_events",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(action, "warning");
+        assert_eq!(request, "{}");
+        assert_eq!(response, None);
+        assert!(findings.contains("env-file"));
+        assert!(!findings.contains("private output"));
     }
 }

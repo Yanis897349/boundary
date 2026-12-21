@@ -275,7 +275,7 @@ async fn inspect_sse_event(
     };
     let request = if pending
         .as_ref()
-        .is_some_and(|request| request_id(&response) == request_id(&request.request))
+        .is_some_and(|request| request_id(&response).as_ref() == Some(&request.id))
     {
         pending.take()
     } else {
@@ -306,9 +306,7 @@ async fn store_pending_response(
     session_id: Option<String>,
     pending: PendingRequest,
 ) {
-    let Some(request_id) = request_id(&pending.request) else {
-        return;
-    };
+    let request_id = pending.id.clone();
     state.pending.lock().await.insert(
         PendingKey {
             session_id,

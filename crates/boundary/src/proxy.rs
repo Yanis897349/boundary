@@ -34,6 +34,7 @@ pub async fn run(options: ProxyOptions) -> Result<()> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
+        .kill_on_drop(true)
         .spawn()
         .with_context(|| format!("failed to spawn upstream command '{}'", options.command))?;
 
@@ -52,7 +53,8 @@ pub async fn run(options: ProxyOptions) -> Result<()> {
         forward_server_responses(options.server, policy, audit, pending, upstream_stdout);
 
     tokio::try_join!(client_to_server, server_to_client)?;
-    let _status = child.wait().await?;
+    let status = child.wait().await?;
+    anyhow::ensure!(status.success(), "upstream exited with {status}");
     Ok(())
 }
 
@@ -90,9 +92,12 @@ async fn forward_client_requests(
             ClientMessageAction::Forward {
                 pending: Some(request),
             } => {
-                if let Some(id) = request_id(&request.request) {
-                    pending.lock().await.insert(id, request);
-                }
+                let mut requests = pending.lock().await;
+                anyhow::ensure!(
+                    !requests.contains_key(&request.id),
+                    "duplicate pending request ID"
+                );
+                requests.insert(request.id.clone(), request);
             }
             ClientMessageAction::Forward { pending: None } => {}
         }

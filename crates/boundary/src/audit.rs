@@ -3,8 +3,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use rusqlite::{params, Connection};
-use serde::Serialize;
-use serde_json::{json, Value};
 
 use crate::{injection::Finding, policy::Action};
 
@@ -21,8 +19,6 @@ pub struct AuditEvent<'a> {
     pub action: Action,
     pub rule: &'a str,
     pub reason: &'a str,
-    pub request: &'a Value,
-    pub response: Option<&'a Value>,
     pub findings: &'a [Finding],
 }
 
@@ -40,10 +36,11 @@ impl AuditStore {
 
     pub fn record(&self, event: AuditEvent<'_>) -> Result<()> {
         let connection = self.connection()?;
+        // Preserve the v1 schema for existing databases without persisting payloads.
         connection.execute(
             "insert into audit_events
             (ts, server, tool, method, action, rule, reason, request_json, response_json, findings_json)
-            values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            values (?1, ?2, ?3, ?4, ?5, ?6, ?7, '{}', null, ?8)",
             params![
                 Utc::now().to_rfc3339(),
                 event.server,
@@ -56,9 +53,7 @@ impl AuditStore {
                 },
                 event.rule,
                 event.reason,
-                to_json_string(event.request)?,
-                event.response.map(to_json_string).transpose()?,
-                to_json_string(&findings_json(event.findings))?,
+                serde_json::to_string(event.findings)?,
             ],
         )?;
         Ok(())
@@ -93,23 +88,4 @@ impl AuditStore {
         Connection::open(&self.path)
             .with_context(|| format!("failed to open audit database {}", self.path.display()))
     }
-}
-
-fn findings_json(findings: &[Finding]) -> Value {
-    Value::Array(
-        findings
-            .iter()
-            .map(|finding| {
-                json!({
-                    "rule": finding.rule,
-                    "severity": finding.severity,
-                    "message": finding.message
-                })
-            })
-            .collect(),
-    )
-}
-
-fn to_json_string(value: &impl Serialize) -> Result<String> {
-    Ok(serde_json::to_string(value)?)
 }
