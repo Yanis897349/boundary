@@ -7,6 +7,8 @@ the permissions you intend them to have.
 
 ## Policy and transport
 
+- Use one version-1 YAML document with one entry per server. Duplicate keys,
+  merge keys (`<<`), unsupported tags and unknown fields fail policy loading.
 - Tool names and other request methods are matched against the selected
   server. Deny rules run first. A missing allow match denies the request.
   Transport notifications and client replies are forwarded separately.

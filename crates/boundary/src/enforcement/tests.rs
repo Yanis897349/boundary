@@ -17,7 +17,7 @@ impl TestAudit {
 }
 
 fn policy(block_prompt_injection: bool) -> BoundaryPolicy {
-    serde_yaml::from_str(&format!(
+    BoundaryPolicy::parse(&format!(
         r#"
 version: 1
 block_prompt_injection: {block_prompt_injection}
@@ -216,6 +216,11 @@ fn audit_preserves_the_decision_and_findings_without_the_payloads() {
     inspect_upstream_response("malicious", &policy, &audit.store, &pending, &response).unwrap();
 
     let db = rusqlite::Connection::open(audit._dir.path().join("audit.sqlite")).unwrap();
+    let timestamp: String = db
+        .query_row("SELECT ts FROM audit_events", [], |row| row.get(0))
+        .unwrap();
+    assert!(timestamp.ends_with('Z'));
+    assert!(timestamp.contains('T'));
     let (action, request, response, findings): (String, String, Option<String>, String) = db
         .query_row(
             "SELECT action, request_json, response_json, findings_json FROM audit_events",

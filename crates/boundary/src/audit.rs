@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use chrono::Utc;
 use rusqlite::{params, Connection};
 
 use crate::{injection::Finding, policy::Action};
@@ -40,9 +39,8 @@ impl AuditStore {
         connection.execute(
             "insert into audit_events
             (ts, server, tool, method, action, rule, reason, request_json, response_json, findings_json)
-            values (?1, ?2, ?3, ?4, ?5, ?6, ?7, '{}', null, ?8)",
+            values (strftime('%Y-%m-%dT%H:%M:%fZ','now'), ?1, ?2, ?3, ?4, ?5, ?6, '{}', null, ?7)",
             params![
-                Utc::now().to_rfc3339(),
                 event.server,
                 event.tool,
                 event.method,
