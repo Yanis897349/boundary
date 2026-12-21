@@ -7,11 +7,13 @@
     "build": "pnpm --filter @boundary/dashboard build",
     "lint": "pnpm --filter @boundary/dashboard lint",
     "test": "pnpm --filter @boundary/dashboard test",
-    "test:e2e": "pnpm --filter @boundary/dashboard test:e2e"
+    "test:e2e": "./scripts/test-dashboard.sh",
+    "demo": "./scripts/demo.sh",
+    "check:dashboard": "pnpm lint && pnpm test && pnpm build",
+    "check": "./scripts/check-rust.sh && pnpm check:dashboard && pnpm test:e2e && cargo run --locked -p boundary -- scan --config .mcp/servers.json --policy boundary.yaml"
   },
   "devDependencies": {
     "@playwright/test": "^1.49.0",
     "typescript": "^5.6.0"
   }
 }
-
