@@ -1,3 +1,7 @@
 packages:
   - "apps/*"
 
+
+# Next 15 pins an older PostCSS. Remove once its pin includes the fixes.
+overrides:
+  "next@15>postcss": "^8.5.23"
