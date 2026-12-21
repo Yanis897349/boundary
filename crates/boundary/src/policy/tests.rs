@@ -104,3 +104,68 @@ servers:
 
     assert!(!policy.has_read_only_filesystem_policy("filesystem"));
 }
+
+#[test]
+fn rejects_mistyped_rules_during_policy_loading() {
+    for rule in [
+        r#"{ tools: [read_file], path: [docs] }"#,
+        r#"{ tools: [read_file], paths: [] }"#,
+        r#"{ tools: [read_file], paths: ["docs/["] }"#,
+        r#"{ tools: ["["] }"#,
+        r#"{ tools: [] }"#,
+    ] {
+        let config = format!("version: 1\nservers:\n  files:\n    deny:\n      - {rule}\n");
+        assert!(
+            serde_yaml::from_str::<BoundaryPolicy>(&config).is_err(),
+            "{rule}"
+        );
+    }
+}
+
+#[test]
+fn distinguishes_filename_globs_from_recursive_paths() {
+    let policy: BoundaryPolicy = serde_yaml::from_str(
+        r#"
+version: 1
+servers:
+  files:
+    allow:
+      - tools: ["read_*"]
+        paths: ["./docs/*.md", "notes/**"]
+    deny:
+      - tools: ["read_*"]
+        paths: ["docs/draft*.md"]
+"#,
+    )
+    .unwrap();
+    for (path, expected) in [
+        ("docs/start.md", Action::Allow),
+        ("docs/draft2.md", Action::Deny),
+        ("docs/sub/start.md", Action::Deny),
+        ("notes/sub/start.md", Action::Allow),
+    ] {
+        assert_eq!(
+            policy
+                .decide("files", "read_file", Some(&json!({"path": path})))
+                .action,
+            expected,
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn path_allowlist_requires_every_entry_to_be_a_path() {
+    for args in [
+        json!({"paths": ["docs/report.md", 7]}),
+        json!({"file": ""}),
+        json!({"path": ["docs/a.md", null]}),
+    ] {
+        assert_eq!(
+            policy()
+                .decide("filesystem", "read_file", Some(&args))
+                .action,
+            Action::Deny
+        );
+    }
+}

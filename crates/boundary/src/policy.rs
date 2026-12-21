@@ -6,9 +6,10 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
 
-use path_match::{matching_rule, PathMatchMode};
+use path_match::{matching_rule, PathMatchMode, Rule};
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BoundaryPolicy {
     pub version: u8,
     #[serde(default)]
@@ -18,19 +19,12 @@ pub struct BoundaryPolicy {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ServerPolicy {
     #[serde(default)]
-    pub allow: Vec<Rule>,
+    allow: Vec<Rule>,
     #[serde(default)]
-    pub deny: Vec<Rule>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct Rule {
-    #[serde(default)]
-    pub tools: Vec<String>,
-    #[serde(default)]
-    pub paths: Vec<String>,
+    deny: Vec<Rule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,12 +92,6 @@ impl BoundaryPolicy {
     pub fn has_read_only_filesystem_policy(&self, server: &str) -> bool {
         self.servers
             .get(server)
-            .or_else(|| {
-                server
-                    .contains("filesystem")
-                    .then(|| self.servers.get("filesystem"))
-                    .flatten()
-            })
             .is_some_and(ServerPolicy::is_read_only_filesystem)
     }
 }

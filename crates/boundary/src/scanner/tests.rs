@@ -30,7 +30,7 @@ fn accepts_boundary_wrapped_filesystem_with_policy() {
     let policy = dir.path().join("boundary.yaml");
     fs::write(
         &config,
-        r#"{"mcpServers":{"filesystem":{"command":"boundary","args":["proxy","--server","filesystem","--","mcp-filesystem"]}}}"#,
+        r#"{"mcpServers":{"filesystem":{"command":"boundary","args":["proxy","--server","filesystem","--config","boundary.yaml","--command","mcp-filesystem"]}}}"#,
     )
     .unwrap();
     fs::write(
@@ -146,7 +146,7 @@ fn rejects_filesystem_server_when_policy_allows_write_tools() {
     let policy = dir.path().join("boundary.yaml");
     fs::write(
         &config,
-        r#"{"mcpServers":{"filesystem":{"command":"boundary","args":["proxy","--server","filesystem","--","mcp-filesystem"]}}}"#,
+        r#"{"mcpServers":{"filesystem":{"command":"boundary","args":["proxy","--server","filesystem","--config","boundary.yaml","--command","mcp-filesystem"]}}}"#,
     )
     .unwrap();
     fs::write(
@@ -168,4 +168,63 @@ servers:
     assert!(findings
         .iter()
         .any(|finding| finding.message.contains("read-only Boundary policy")));
+}
+
+#[test]
+fn uses_the_wrapped_server_name_for_policy_checks() {
+    let dir = tempdir().unwrap();
+    let config = dir.path().join("servers.json");
+    let policy = dir.path().join("boundary.yaml");
+    fs::write(
+        &policy,
+        r#"
+version: 1
+servers:
+  public:
+    allow:
+      - tools: ["read_file"]
+    deny:
+      - tools: ["write_file"]
+"#,
+    )
+    .unwrap();
+    for (server, allowed) in [("public", true), ("other", false)] {
+        let data = serde_json::json!({"mcpServers":{"filesystem":{"command":"boundary",
+            "args":["proxy","--server",server,"--config","boundary.yaml","--command","mcp-filesystem"]
+        }}});
+        fs::write(&config, data.to_string()).unwrap();
+        assert_eq!(
+            scan_config(&config, Some(&policy)).unwrap().is_empty(),
+            allowed
+        );
+    }
+}
+
+#[test]
+fn validates_transport_configuration_before_accepting_local_servers() {
+    let dir = tempdir().unwrap();
+    let config = dir.path().join("servers.json");
+    for (server, allowed) in [
+        (serde_json::json!({"url":"http://[::1]:8787/mcp"}), true),
+        (serde_json::json!({"url":"file://localhost/mcp"}), false),
+        (
+            serde_json::json!({"command":"boundary","args":["proxy"]}),
+            false,
+        ),
+        (
+            serde_json::json!({"command":"boundary","args":["proxy",1]}),
+            false,
+        ),
+        (
+            serde_json::json!({"command":"boundary","url":"http://localhost/mcp"}),
+            false,
+        ),
+    ] {
+        fs::write(
+            &config,
+            serde_json::json!({"servers":{"local":server}}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(scan_config(&config, None).unwrap().is_empty(), allowed);
+    }
 }

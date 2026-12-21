@@ -23,7 +23,7 @@ use crate::{
     policy::BoundaryPolicy,
 };
 
-const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26"];
+const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
 
 #[derive(Debug)]
 pub struct HttpProxyOptions {
@@ -343,26 +343,27 @@ fn take_line(buffer: &mut String) -> Option<String> {
 }
 
 fn validate_origin(state: &AppState, headers: &HeaderMap) -> Result<(), HttpError> {
-    let Some(origin) = headers.get(header::ORIGIN) else {
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    let Some(origin) = origins.next() else {
         return Ok(());
     };
+    if origins.next().is_some() {
+        return Err(HttpError::forbidden("expected one Origin header"));
+    }
     let origin = origin
         .to_str()
         .map_err(|_| HttpError::forbidden("invalid Origin header"))?;
-    if state.allow_origins.iter().any(|allowed| allowed == origin) || is_local_origin(origin) {
+    let valid = Url::parse(origin).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https") && url.origin().ascii_serialization() == origin
+    });
+    if valid
+        && (state.allow_origins.iter().any(|allowed| allowed == origin)
+            || crate::is_local_http_url(origin))
+    {
         Ok(())
     } else {
         Err(HttpError::forbidden("Origin is not allowed"))
     }
-}
-
-fn is_local_origin(origin: &str) -> bool {
-    Url::parse(origin).ok().is_some_and(|url| {
-        matches!(
-            url.host_str(),
-            Some("localhost") | Some("127.0.0.1") | Some("::1")
-        )
-    })
 }
 
 fn validate_protocol_version(headers: &HeaderMap) -> Result<(), HttpError> {

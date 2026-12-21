@@ -20,7 +20,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Start the local demo stack or proxy an MCP server.
+    /// Validate the demo policy and initialize the audit database.
     Run(RunArgs),
     /// Proxy one stdio MCP server and enforce Boundary policy.
     Proxy(ProxyArgs),
@@ -130,6 +130,7 @@ async fn main() -> Result<()> {
 }
 
 fn run_demo(args: RunArgs) -> Result<()> {
+    policy::BoundaryPolicy::load(&args.config)?;
     audit::AuditStore::open(&args.audit_db)?;
     println!("Boundary demo assets are ready.");
     println!("Policy: {}", args.config.display());
@@ -142,4 +143,13 @@ fn run_demo(args: RunArgs) -> Result<()> {
     );
     println!("Dashboard: pnpm --filter @boundary/dashboard dev");
     Ok(())
+}
+
+fn is_local_http_url(value: &str) -> bool {
+    reqwest::Url::parse(value).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+    })
 }
